@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>نظام محاسبة المتجر</title>
+<style>
+body {font-family:"Tajawal",Arial,sans-serif;background:#f4f4f4;color:#333;margin:0}
+header,footer {background:#1e40af;color:#fff;text-align:center;padding:1rem}
+nav {background:#2563eb;}
+nav ul {display:flex;justify-content:space-around;list-style:none;margin:0;padding:0;}
+nav li a {display:block;padding:0.8rem 1rem;color:#fff;text-decoration:none;font-weight:bold;transition:background 0.3s;}
+nav li a:hover {background:#1e3a8a;}
+main {padding:1rem;}
+.page {display:none;margin-top:1rem;}
+.page h2 {margin-top:0;color:#1e40af;}
+.page table {width:100%;border-collapse:collapse;}
+.page table th,.page table td {border:1px solid #ccc;padding:0.5rem;text-align:center;}
+.page table th {background:#e0e7ff;font-weight:bold;}
+.form {margin-top:1rem;}
+.form input {padding:0.5rem;margin:0.3rem;border:1px solid #ccc;border-radius:4px;}
+.form button {padding:0.5rem 1rem;background:#2563eb;color:#fff;border:none;border-radius:4px;cursor:pointer;}
+.form button:hover {background:#1e3a8a;}
+video {max-width:100%;margin-top:0.5rem;border:2px solid #2563eb;border-radius:8px;}
+.profit-box {font-size:2rem;font-weight:bold;color:#16a34a;background:#d1fae5;padding:1rem;border-radius:8px;text-align:center;margin-top:1rem;}
+.hidden {display:none;}
+.actions button{margin:0 2px;padding:0.2rem 0.5rem;}
+</style>
+<script src="https://unpkg.com/@zxing/library@0.20.0"></script>
+</head>
+<body>
+
+<header><h1>نظام محاسبة المتجر</h1></header>
+
+<nav>
+  <ul>
+    <li><a href="#" onclick="showPage('sales')">💰 المبيعات</a></li>
+    <li><a href="#" onclick="showPage('products')">📦 المنتجات</a></li>
+    <li><a href="#" onclick="showPage('log')">📝 السجل</a></li>
+    <li><a href="#" onclick="showPage('stock')">🏬 المخزون</a></li>
+    <li><a href="#" onclick="showPage('profit')">📈 صافي الربح</a></li>
+  </ul>
+</nav>
+
+<main>
+  <section id="sales" class="page hidden">
+    <h2>صفحة المبيعات</h2>
+    <button onclick="startScanner('sale')">📷 مسح باركود</button>
+    <div id="sale-result"></div>
+    <video id="video-sale"></video>
+    <div class="form">
+      <input id="sale-qty" type="number" placeholder="الكمية">
+      <input id="sale-price" type="number" placeholder="سعر البيع">
+      <button onclick="addSale()">إضافة عملية بيع</button>
+    </div>
+  </section>
+
+  <section id="products" class="page hidden">
+    <h2>صفحة المنتجات</h2>
+    <button onclick="startScanner('product')">📷 مسح باركود</button>
+    <div id="product-result"></div>
+    <video id="video-product"></video>
+    <div class="form">
+      <input id="prod-code" type="text" placeholder="باركود">
+      <input id="prod-name" type="text" placeholder="اسم المنتج">
+      <input id="prod-cost" type="number" placeholder="سعر التكلفة">
+      <input id="prod-price" type="number" placeholder="سعر البيع">
+      <input id="prod-qty" type="number" placeholder="الكمية">
+      <button onclick="addProduct()">إضافة/تعديل منتج</button>
+      <button onclick="exportData()">📤 تصدير JSON</button>
+      <input type="file" id="import-file" onchange="importData(event)">
+    </div>
+    <h3>قائمة المنتجات</h3>
+    <table id="products-table"></table>
+    <div>إجمالي قيمة المخزون: <span id="total-stock"></span></div>
+  </section>
+
+  <section id="log" class="page hidden">
+    <h2>سجل المبيعات</h2>
+    <table id="log-table"></table>
+  </section>
+
+  <section id="stock" class="page hidden">
+    <h2>تفاصيل المخزون</h2>
+    <table id="stock-table"></table>
+  </section>
+
+  <section id="profit" class="page hidden">
+    <h2>صافي الربح</h2>
+    <div id="profit-total" class="profit-box">0</div>
+  </section>
+</main>
+
+<footer>© نظام محاسبة المتجر</footer>
+
+<script>
+function showPage(id){
+  document.querySelectorAll('.page').forEach(p=>p.classList.add('hidden'));
+  document.getElementById(id).classList.remove('hidden');
+}
+showPage('sales');
+
+let db;
+const request = indexedDB.open("StoreDB", 2);
+
+request.onupgradeneeded = function(e) {
+  db = e.target.result;
+  if (!db.objectStoreNames.contains("products")) {
+    db.createObjectStore("products", { keyPath: "code" });
+  }
+  if (!db.objectStoreNames.contains("sales")) {
+    db.createObjectStore("sales", { keyPath:"id", autoIncrement: true });
+  }
+};
+
+request.onsuccess = function(e) {
+  db = e.target.result;
+  renderTables();
+};
+request.onerror = e => console.error("DB error", e);
+
+function addProduct(){
+  const tx = db.transaction("products","readwrite");
+  const store = tx.objectStore("products");
+  store.put({
+    code: document.getElementById('prod-code').value || scannedCode || 'يدوي',
+    name: document.getElementById('prod-name').value,
+    cost: parseFloat(document.getElementById('prod-cost').value),
+    price: parseFloat(document.getElementById('prod-price').value),
+    qty: parseInt(document.getElementById('prod-qty').value)
+  });
+  tx.oncomplete = ()=> renderTables();
+}
+
+function editProduct(code){
+  const tx = db.transaction("products","readonly");
+  tx.objectStore("products").get(code).onsuccess = function(){
+    const p = this.result;
+    document.getElementById('prod-code').value = p.code;
+    document.getElementById('prod-name').value = p.name;
+    document.getElementById('prod-cost').value = p.cost;
+    document.getElementById('prod-price').value = p.price;
+    document.getElementById('prod-qty').value = p.qty;
+    showPage('products');
+  };
+}
+
+function deleteProduct(code){
+  const tx = db.transaction("products","readwrite");
+  tx.objectStore("products").delete(code);
+  tx.oncomplete = ()=> renderTables();
+}
+
+function addSale(){
+  const code = scannedCode || document.getElementById('prod-code').value;
+  const qty = parseInt(document.getElementById('sale-qty').value);
+  const price = parseFloat(document.getElementById('sale-price').value);
+  const tx = db.transaction(["products","sales"],"readwrite");
+  const pStore = tx.objectStore("products");
+  const sStore = tx.objectStore("sales");
+  pStore.get(code).onsuccess = function(){
+    const prod = this.result;
+    if(prod){
+      prod.qty -= qty;
+      pStore.put(prod);
+      sStore.add({
+        code, qty, price, cost: prod.cost,
+        date: new Date().toLocaleString()
+      });
+    }
+  };
+  tx.oncomplete = ()=> renderTables();
+}
+
+function deleteSale(id){
+  const tx = db.transaction("sales","readwrite");
+  tx.objectStore("sales").delete(id);
+  tx.oncomplete = ()=> renderTables();
+}
+
+function renderTables(){
+  const pTx = db.transaction("products","readonly");
+  pTx.objectStore("products").getAll().onsuccess = function(){
+    const products = this.result;
+    let pt = '<tr><th>باركود</th><th>اسم</th><th>تكلفة</th><th>بيع</th><th>كمية</th><th>إجراءات</th></tr>';
+    let total=0;
+    products.forEach(p=>{
+      pt+=`<tr>
+        <td>${p.code}</td><td>${p.name}</td><td>${p.cost}</td><td>${p.price}</td><td>${p.qty}</td>
+        <td class="actions">
+          <button onclick="editProduct('${p.code}')">تعديل</button>
+          <button onclick="deleteProduct('${p.code}')">حذف</button>
+        </td></tr>`;
+      total += p.cost * p.qty;
+    });
+    document.getElementById('products-table').innerHTML=pt;
+    document.getElementById('stock-table').innerHTML=pt;
+    document.getElementById('total-stock').textContent= total;
+
+    const sTx = db.transaction("sales","readonly");
+    sTx.objectStore("sales").getAll().onsuccess = function(){
+      const sales = this.result;
+      let lt = '<tr><th>تاريخ</th><th>باركود</th><th>كمية</th><th>سعر البيع</th><th>سعر التكلفة</th><th>ربح</th><th>إجراءات</th></tr>';
+      let profit=0;
+      sales.forEach((s,i)=>{
+        let p = (s.price - s.cost) * s.qty;
+        profit+=p;
+        lt+=`<tr>
+          <td>${s.date}</td><td>${s.code}</td><td>${s.qty}</td><td>${s.price}</td><td>${s.cost}</td><td>${p}</td>
+          <td><button onclick="deleteSale(${s.id})">حذف</button></td></tr>`;
+      });
+      document.getElementById('log-table').innerHTML=lt;
+      document.getElementById('profit-total').textContent = profit;
+    };
+  };
+}
+
+function exportData(){
+  const pTx = db.transaction("products","readonly");
+  const sTx = db.transaction("sales","readonly");
+  Promise.all([
+    new Promise(res=>pTx.objectStore("products").getAll().onsuccess=e=>res(e.target.result)),
+    new Promise(res=>sTx.objectStore("sales").getAll().onsuccess=e=>res(e.target.result))
+  ]).then(([products,sales])=>{
+    const data = {products,sales};
+    const blob = new Blob([JSON.stringify(data)], {type:"application/json"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "backup.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+}
+
+function importData(event){
+  const file = event.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = function(){
+    const data = JSON.parse(reader.result);
+    const tx = db.transaction(["products","sales"],"readwrite");
+    const pStore = tx.objectStore("products");
+    const sStore = tx.objectStore("sales");
+    data.products.forEach(p=>pStore.put(p));
+    data.sales.forEach(s=>sStore.put(s));
+    tx.oncomplete = ()=> renderTables();
+  };
+  reader.readAsText(file);
+}
+
+let scannedCode = null;
+function startScanner(type){
+  scannedCode=null;
+  const codeReader = new ZXing.BrowserMultiFormatReader();
+  const videoId = type==='sale' ? 'video-sale' : 'video-product';
+  codeReader.decodeFromVideoDevice(null, videoId, (result,err)=>{
+    if(result){
+      scannedCode = result.text;
+      if(type==='sale')
+        document.getElementById('sale-result').textContent = 'تم قراءة: '+scannedCode;
+      else
+        document.getElementById('product-result').textContent = 'تم قراءة: '+scannedCode;
+      codeReader.reset();
+    }
+  });
+}
+</script>
+</body>
+</html>
